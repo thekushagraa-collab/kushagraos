@@ -8,7 +8,9 @@ web formats.
 
 | File | Format | Use |
 |---|---|---|
-| `anima-interiors-logo.cdr` | CorelDRAW v8 (RIFF/`CDR8`), 200 × 200 mm | the client's working file — opens in CorelDRAW 8 through the current release |
+| `anima-interiors-logo.cdr` | CorelDRAW v8 (RIFF/`CDR8`), 200 × 200 mm | the client's working file |
+| `anima-interiors-logo-coreldraw9.cdr` | CorelDRAW v9 (RIFF/`CDR9`) | identical artwork, newer container — try this if the v8 file is refused |
+| `anima-interiors-logo.ai` | Illustrator (PDF-compatible) | opens natively in CorelDRAW **and** Illustrator |
 | `anima-interiors-logo.pdf` | vector PDF | press-ready; imports into CorelDRAW, Illustrator, InDesign |
 | `anima-interiors-logo.eps` | vector EPS | older print workflows |
 | `anima-interiors-logo.svg` | SVG, black background | web, and the editable master |
@@ -45,14 +47,21 @@ directly:
 
 ```
 RIFF .... CDR8
-  vrsn                    document version (800)
+  vrsn                      document version (800)
+  DISP                      preview thumbnail (8-bit Windows DIB)
+  LIST INFO  ICMT           document metadata
   LIST doc
-    LIST filt  fild ...   solid fill styles, one per colour
-    LIST otlt  outl       outline style (none)
-    mcfg                  page size
+    LIST fntt               font table (empty — the artwork is all curves)
+    LIST filc  fild ...     solid fill styles, one per colour
+    LIST arrt               arrow table (empty)
+    LIST otlt  outl         outline style (none)
+    mcfg                    page size
   LIST page
-    LIST layr
-      LIST obj  loda,trfd one closed curve per colour layer
+    LIST gobj
+      LIST layr
+        flgs
+        LIST lgob
+          LIST obj  loda,bbox,trfd    one closed curve per colour layer
 ```
 
 Geometry is stored as 32-bit integers in 1/254000 inch, measured from the centre
@@ -68,11 +77,16 @@ import) and rendered: all six objects, their curves, fills and page size come
 back correctly, and the result is pixel-identical to the SVG master (2 of
 1,048,576 pixels differ, by 9/255, from anti-aliasing).
 
-That confirms the file is a well-formed CorelDRAW document. It could not be
-opened in CorelDRAW itself here — CorelDRAW is Windows/macOS-only and this build
-ran on Linux — so please open the `.cdr` once before sending it on. The PDF and
-EPS are exact equivalents and import natively into CorelDRAW if anything about
-the `.cdr` needs adjusting.
+That confirms the file is a well-formed CorelDRAW document as far as any
+open-source tool can judge. It could **not** be tested in CorelDRAW itself —
+CorelDRAW is Windows/macOS-only and this was built on Linux — and CorelDRAW's own
+importer is stricter than libcdr about container details that are not publicly
+documented. Two versions are supplied for that reason.
+
+If neither `.cdr` opens, the reliable route to a native file is one save-as
+inside CorelDRAW: **File → Open** `anima-interiors-logo.ai` (or the PDF), then
+**File → Save As → CDR**. The artwork is identical either way — that step just
+re-encodes the container with Corel's own writer.
 
 ## Source
 

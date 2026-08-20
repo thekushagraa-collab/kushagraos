@@ -10,14 +10,21 @@ is laid out:
 
     RIFF ....  CDR8
       vrsn                     document version (800)
+      DISP                     preview thumbnail (8-bit Windows DIB)
+      LIST INFO  ICMT          document metadata
       LIST doc
-        LIST filt  fild ...    fill styles, one per colour
+        LIST fntt              font table (empty - the artwork is all curves)
+        LIST filc  fild ...    fill styles, one per colour
+        LIST arrt              arrow table (empty)
         LIST otlt  outl        outline style (id 1 = no outline)
         mcfg                   page size
       LIST page
-        LIST layr
-          LIST obj  loda,trfd  one closed curve object per shape
-          ...
+        LIST gobj
+          LIST layr
+            flgs
+            LIST lgob
+              LIST obj  loda,bbox,trfd    one closed curve per shape
+              ...
 
 Distances are stored as signed 32-bit integers in 1/254000 inch; the page
 origin is its centre, with y pointing up.
@@ -25,7 +32,7 @@ origin is its centre, with y pointing up.
 import struct, re
 
 UNIT = 254000.0            # CDR integer units per inch
-VERSION = 800
+VERSION = 800             # CorelDRAW 8; 900 emits a CorelDRAW 9 file instead
 
 u16 = lambda v: struct.pack('<H', v & 0xffff)
 u32 = lambda v: struct.pack('<I', v & 0xffffffff)
@@ -78,8 +85,48 @@ def outl_none(line_id: int = 1) -> bytes:
     return chunk(b'outl', d)
 
 
-def mcfg(width_in: float, height_in: float) -> bytes:
-    return chunk(b'mcfg', s32(width_in * UNIT) + s32(height_in * UNIT))
+def disp(png_path) -> bytes:
+    """
+    Preview thumbnail.  Every CorelDRAW-written file carries one, so include it:
+    a 32-bit size field followed by a bottom-up 8-bit Windows DIB (40-byte
+    BITMAPINFOHEADER, 256-entry BGRA palette, one byte per pixel).
+    """
+    from PIL import Image
+    im = Image.open(png_path).convert('RGB').resize((128, 128), Image.LANCZOS)
+    im = im.quantize(colors=256, method=Image.MEDIANCUT)
+    w, h = im.size
+    pal = im.getpalette()[:768]
+    palette = b''.join(bytes((pal[i * 3 + 2], pal[i * 3 + 1], pal[i * 3], 0))
+                       for i in range(256))
+    rows = bytes(im.tobytes())
+    stride = (w + 3) & ~3
+    pixels = b''.join(rows[y * w:(y + 1) * w].ljust(stride, b'\0')
+                      for y in range(h - 1, -1, -1))          # DIB rows run bottom-up
+
+    hdr  = u32(40) + struct.pack('<ii', w, h) + u16(1) + u16(8)
+    hdr += u32(0) + u32(len(pixels)) + struct.pack('<ii', 2835, 2835) + u32(256) + u32(256)
+    dib = hdr + palette + pixels
+    return chunk(b'DISP', u32(len(dib)) + dib)
+
+
+def info(comment: bytes) -> bytes:
+    return lst(b'INFO', chunk(b'ICMT', comment + b'\0'))
+
+
+def flgs(value: int = 0) -> bytes:
+    """Object/layer flags.  Bits 16-23 mark a page as one to skip, so leave
+    them clear."""
+    return chunk(b'flgs', u32(value))
+
+
+def bbox(points) -> bytes:
+    xs = [p[0] for p in points]; ys = [p[1] for p in points]
+    return chunk(b'bbox', struct.pack('<iiii', min(xs), min(ys), max(xs), max(ys)))
+
+
+def mcfg(width_in: float, height_in: float, version: int = VERSION) -> bytes:
+    lead = b'\0' * 4 if version >= 900 else b''      # version 9 added four leading bytes
+    return chunk(b'mcfg', lead + s32(width_in * UNIT) + s32(height_in * UNIT))
 
 
 # --- object chunks ----------------------------------------------------------
@@ -126,7 +173,7 @@ def loda(points, ptypes, fill_id, outline_id=1) -> bytes:
 
 
 def obj(points, ptypes, fill_id) -> bytes:
-    return lst(b'obj ', loda(points, ptypes, fill_id) + trfd())
+    return lst(b'obj ', loda(points, ptypes, fill_id) + bbox(points) + trfd())
 
 
 # --- SVG path -> CDR points -------------------------------------------------
@@ -179,7 +226,7 @@ def split_subpaths(d: str):
     return d
 
 
-def build(layers, page_w_in, page_h_in, art_size_units):
+def build(layers, page_w_in, page_h_in, art_size_units, preview=None, version=VERSION):
     """
     layers: list of (color_rgb, svg_path_d) in painting order (bottom first),
     coordinates in a top-left-origin square of `art_size_units`.
@@ -201,11 +248,15 @@ def build(layers, page_w_in, page_h_in, art_size_units):
         drawn.append(obj(pts, typ, idx))
     objects = b''.join(reversed(drawn))
 
-    doc = lst(b'doc ', lst(b'filt', fills) + lst(b'otlt', outl_none(1))
-                      + mcfg(page_w_in, page_h_in))
-    page = lst(b'page', lst(b'layr', objects))
-    payload = chunk(b'vrsn', u16(VERSION)) + doc + page
-    return lst(b'CDR8', payload, riff=True)
+    doc = lst(b'doc ', lst(b'fntt', b'') + lst(b'filc', fills)
+                       + lst(b'arrt', b'') + lst(b'otlt', outl_none(1))
+                       + mcfg(page_w_in, page_h_in, version))
+    page = lst(b'page', lst(b'gobj', lst(b'layr', flgs(0) + lst(b'lgob', objects))))
+    payload = chunk(b'vrsn', u16(version))
+    if preview:
+        payload += disp(preview)
+    payload += info(b'Anima Interiors logo') + doc + page
+    return lst(b'CDR%d' % (version // 100), payload, riff=True)
 
 
 if __name__ == '__main__':
@@ -215,6 +266,8 @@ if __name__ == '__main__':
     order = ['bg', 'rd', 'g1', 'g2', 'g3', 'g4']
     layers = [(int(data[n]['color'].lstrip('#'), 16), data[n]['d'])
               for n in order if n in data]
-    blob = build(layers, 200 / 25.4, 200 / 25.4, 1024.0)
+    preview = sys.argv[3] if len(sys.argv) > 3 else None
+    version = int(sys.argv[4]) if len(sys.argv) > 4 else VERSION
+    blob = build(layers, 200 / 25.4, 200 / 25.4, 1024.0, preview, version)
     open(out, 'wb').write(blob)
     print(f'{out}: {len(blob)} bytes, {len(layers)} objects')
